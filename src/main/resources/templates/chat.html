@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spring WebSocket Chat</title>
+    <style>
+        /* --- СТИЛІ --- */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); height: 100vh; display: flex; justify-content: center; align-items: center; }
+        #username-page { text-align: center; background: white; padding: 40px; border-radius: 15px; box-shadow: 0 10px 40px rgba(0,0,0,0.2); max-width: 400px; width: 90%; }
+        #username-page h2 { color: #333; margin-bottom: 20px; font-size: 28px; }
+        #username-page input { width: 100%; padding: 15px; margin: 10px 0; border: 2px solid #ddd; border-radius: 8px; font-size: 16px; transition: border 0.3s; }
+        #username-page input:focus { outline: none; border-color: #667eea; }
+        #username-page button { width: 100%; padding: 15px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border: none; border-radius: 8px; font-size: 16px; cursor: pointer; margin-top: 10px; transition: transform 0.2s; font-weight: bold; }
+        #username-page button:hover { transform: translateY(-2px); box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4); }
+        #chat-page { display: none; width: 100%; max-width: 800px; height: 90vh; background: white; border-radius: 15px; box-shadow: 0 10px 40px rgba(0,0,0,0.2); overflow: hidden; flex-direction: column; display: flex; }
+        #chat-header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 20px; text-align: center; font-size: 24px; font-weight: bold; }
+        #messageArea { flex: 1; overflow-y: auto; padding: 20px; background: #f8f9fa; }
+        .message { margin: 10px 0; padding: 12px 16px; border-radius: 8px; animation: fadeIn 0.3s; word-wrap: break-word; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .message.chat { background: white; border-left: 4px solid #667eea; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+        .message.event { background: #e3f2fd; text-align: center; border-left: none; color: #1976d2; font-style: italic; }
+        .message .username { font-weight: bold; color: #667eea; margin-right: 8px; font-size: 14px; }
+        .message .content { color: #333; font-size: 15px; }
+        #messageForm { display: flex; padding: 20px; background: white; border-top: 2px solid #eee; }
+        #message { flex: 1; padding: 15px; border: 2px solid #ddd; border-radius: 8px; font-size: 16px; margin-right: 10px; transition: border 0.3s; }
+        #message:focus { outline: none; border-color: #667eea; }
+        #messageForm button { padding: 15px 30px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 16px; font-weight: bold; transition: transform 0.2s; }
+        #messageForm button:hover { transform: translateY(-2px); box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4); }
+        .hidden { display: none !important; }
+        #messageArea::-webkit-scrollbar { width: 8px; }
+        #messageArea::-webkit-scrollbar-track { background: #f1f1f1; }
+        #messageArea::-webkit-scrollbar-thumb { background: #667eea; border-radius: 4px; }
+        #messageArea::-webkit-scrollbar-thumb:hover { background: #764ba2; }
+    </style>
+</head>
+<body>
+<div id="username-page">
+    <h2>🚀 Онлайн Чат</h2>
+    <p style="color: #666; margin-bottom: 20px;">Введіть своє ім'я щоб почати</p>
+    <form id="usernameForm">
+        <input type="text" id="name" placeholder="Ваше ім'я..." required maxlength="20" />
+        <button type="submit">Увійти в чат</button>
+    </form>
+</div>
+
+<div id="chat-page" class="hidden">
+    <div id="chat-header">💬 WebSocket Чат</div>
+    <div id="messageArea"></div>
+    <form id="messageForm">
+        <input type="text" id="message" placeholder="Напишіть повідомлення..." required autocomplete="off" />
+        <button type="submit">📤 Відправити</button>
+    </form>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sockjs-client/1.6.1/sockjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+
+<script>
+    'use strict';
+
+    const usernamePage = document.querySelector('#username-page');
+    const chatPage = document.querySelector('#chat-page');
+    const usernameForm = document.querySelector('#usernameForm');
+    const messageForm = document.querySelector('#messageForm');
+    const messageInput = document.querySelector('#message');
+    const messageArea = document.querySelector('#messageArea');
+    const nameInput = document.querySelector('#name');
+
+    let stompClient = null;
+    let username = null;
+
+    const colors = ['#2196F3', '#32c787', '#00BCD4', '#ff5652', '#ffc107', '#ff85af', '#FF9800', '#39bbb0'];
+
+    function connect(event) {
+        event.preventDefault();
+        username = nameInput.value.trim();
+        if(!username) return;
+
+        usernamePage.classList.add('hidden');
+        chatPage.classList.remove('hidden');
+
+        const socket = new SockJS('/ws');
+        stompClient = Stomp.over(socket);
+        stompClient.debug = null;
+
+        stompClient.connect({}, () => {
+            stompClient.subscribe('/topic/public', onMessageReceived);
+            stompClient.send("/app/chat.addUser", {}, JSON.stringify({ sender: username, type: 'JOIN' }));
+        }, (error) => {
+            console.error('WebSocket error:', error);
+            alert('Не вдалося підключитися. Оновіть сторінку.');
+        });
+    }
+
+    function sendMessage(event) {
+        event.preventDefault();
+        const messageContent = messageInput.value.trim();
+        if(!messageContent || !stompClient) return;
+
+        stompClient.send("/app/chat.sendMessage", {}, JSON.stringify({ sender: username, content: messageContent, type: 'CHAT' }));
+        messageInput.value = '';
+    }
+
+    function onMessageReceived(payload) {
+        const message = JSON.parse(payload.body);
+        const messageElement = document.createElement('div');
+        messageElement.classList.add('message');
+
+        if(message.type === 'JOIN' || message.type === 'LEAVE') {
+            messageElement.classList.add('event');
+            messageElement.textContent = message.content;
+        } else {
+            messageElement.classList.add('chat');
+            const usernameElement = document.createElement('span');
+            usernameElement.classList.add('username');
+            usernameElement.textContent = message.sender + ':';
+            usernameElement.style.color = getAvatarColor(message.sender);
+            messageElement.appendChild(usernameElement);
+
+            const contentElement = document.createElement('span');
+            contentElement.classList.add('content');
+            contentElement.textContent = message.content;
+            messageElement.appendChild(contentElement);
+        }
+
+        messageArea.appendChild(messageElement);
+        messageArea.scrollTop = messageArea.scrollHeight;
+    }
+
+    function getAvatarColor(sender) {
+        let hash = 0;
+        for(let i = 0; i < sender.length; i++) {
+            hash = 31 * hash + sender.charCodeAt(i);
+        }
+        return colors[Math.abs(hash % colors.length)];
+    }
+
+    usernameForm.addEventListener('submit', connect);
+    messageForm.addEventListener('submit', sendMessage);
+</script>
+
+</body>
+</html>
